@@ -6,12 +6,9 @@ on:
       - '**'
       - '!master'
       - '!*.*.*'
-      - '!browser_login'
-      - '!qt5_web_login'
-      - '!split_cookies'
 
 env:
-  python_win_version: 3.13.7
+  python_win_version: 3.13.9
   repo_dir: nagstamon-jekyll/docs/repo
   cr_image: ghcr.io/henriwahl/build-nagstamon
   # release type this file is used for
@@ -79,7 +76,7 @@ jobs:
     needs: test
     strategy:
       matrix:
-        version: [ 40, 41, 42, 43 ]
+        version: [ 41, 42, 43, 44 ]
     steps:
       - uses: actions/checkout@v4
       # docker login is needed for pushing the build image
@@ -165,7 +162,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run : brew install create-dmg
-      - run: pip3 install --no-warn-script-location -r build/requirements/macos.txt
+      - run: pip3 install --no-warn-script-location --break-system-packages -r build/requirements/macos.txt
       - run: cd ${{ github.workspace }}/build; python3 build.py
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -332,7 +329,7 @@ jobs:
     env:
       family: fedora
       # which image to use for packaging
-      version_latest: 40
+      version_latest: 41
     steps:
       # checkout to get Dockerfiles for steps.dockerfile_hash.outputs.HASH
       - uses: actions/checkout@v4

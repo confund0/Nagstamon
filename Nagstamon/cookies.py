@@ -19,14 +19,31 @@ from pathlib import Path
 import requests
 import sqlite3
 
-from Nagstamon.config import conf
+from cryptography.fernet import (Fernet,
+                                 InvalidToken)
+
+from Nagstamon.config import (conf,
+                              OS,
+                              OS_NON_LINUX)
+if conf.is_keyring_available():
+    import keyring
+    encrypt_cookie = True
+else:
+    encrypt_cookie = False
 
 COOKIE_DB_FILE = 'cookies.db'
 COOKIE_DB_FILE_PATH = Path(conf.configdir) / COOKIE_DB_FILE
 
 def init_db():
+    """
+    initialize the SQLite database for storing cookies
+    """
+    # make sure the config directory exists
+    conf.save_config()
+    # connect to the database file, which will be created if it does not exist
     connection = sqlite3.connect(COOKIE_DB_FILE_PATH)
     cursor = connection.cursor()
+    # create cookies table with schema if it does not exist
     cursor.execute('''
                    CREATE TABLE IF NOT EXISTS cookies
                    (
@@ -49,53 +66,99 @@ def init_db():
                        secure
                        INTEGER,
                        httponly
+                       INTEGER,
+                       encrypted
                        INTEGER
                    )
                    ''')
-    # check if 'server' column exists, if not add it - will be kicked out later
+    # check if 'server' and 'encrypted' columns exist, if not add them - will be kicked out later
     cursor.execute("PRAGMA table_info(cookies)")
     table_info = cursor.fetchall()
     columns = [info[1] for info in table_info]
     # only necessary for upgrade from 'older' versions
     if 'server' not in columns:
         cursor.execute('ALTER TABLE cookies ADD COLUMN server TEXT')
+    if 'encrypted' not in columns:
+        cursor.execute('ALTER TABLE cookies ADD COLUMN encrypted INTEGER DEFAULT 0')
     connection.commit()
     connection.close()
 
 
+def get_encryption_key():
+    """
+    creates a key for encrypting the cookies in the database and stores it in the OS keyring.
+    if there alread is a key stored, it is retrieved and returned.
+    """
+    encryption_key = keyring.get_password('Nagstamon', 'cookie_encryption_key')
+    if not encryption_key:
+        encryption_key = Fernet.generate_key()
+        # Windows keyring stores bytes as strings like "b'keyvalue'" which confuses Fernet
+        # macOS throws some pointer error, so it is happier with .decode() too
+        if OS in OS_NON_LINUX:
+            encryption_key = encryption_key.decode()
+        keyring.set_password('Nagstamon', 'cookie_encryption_key', encryption_key)
+    return encryption_key
+
+
 def save_cookies(cookies):
+    """
+    save cookies to the SQLite database
+    """
+    # initialize database file for access
     init_db()
     connection = sqlite3.connect(COOKIE_DB_FILE_PATH)
     cursor = connection.cursor()
+    # cookey is the unique key for each cookie
     for cookey, cookie_data in cookies.items():
+        # newer cookies will be encrypted
+        if encrypt_cookie:
+            # get key from keyring
+            encryption_key = get_encryption_key()
+            fernet = Fernet(encryption_key)
+            # convert value to be encrypted
+            value_to_be_encrypted = cookie_data['value'].encode()
+            value = fernet.encrypt(value_to_be_encrypted)
+            encrypted = 1
+        else:
+            value = cookie_data['value']
+            encrypted = 0
+
         cursor.execute('''
             INSERT OR REPLACE INTO cookies
-            (cookey, server, name, value, domain, path, expiration, secure, httponly)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (cookey, server, name, value, domain, path, expiration, secure, httponly, encrypted)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (
             cookey,
             cookie_data['server'],
             cookie_data['name'],
-            cookie_data['value'],
+            value,
             cookie_data['domain'],
             cookie_data['path'],
             cookie_data['expiration'],
             int(cookie_data['secure']),
-            int(cookie_data['httponly'])
+            int(cookie_data['httponly']),
+            encrypted
         ))
     connection.commit()
     connection.close()
 
 
 def load_cookies():
+    """
+    load cookies from the SQLite database
+    """
+    # initialize database file for access
     init_db()
     connection = sqlite3.connect(COOKIE_DB_FILE_PATH)
     cursor = connection.cursor()
-    cursor.execute('SELECT cookey, server, name, value, domain, path, expiration, secure, httponly FROM cookies')
+    cursor.execute('SELECT cookey, server, name, value, domain, path, expiration, secure, httponly, encrypted FROM cookies')
     rows = cursor.fetchall()
     connection.close()
+    # initialize cookies dictionary
     cookies = {}
+    # load cookies from database rows
     for row in rows:
+        encrypted = bool(row[9])
         cookey = row[0]
         cookies[cookey] = {
             'server': row[1],
@@ -107,10 +170,25 @@ def load_cookies():
             'secure': bool(row[7]),
             'httponly': bool(row[8])
         }
+        if encrypted:
+            # get key from keyring
+            encryption_key = get_encryption_key()
+            fernet = Fernet(encryption_key)
+            # decrypt cookie value
+            value_to_be_decrypted = cookies[cookey]['value'].decode()
+            # if decryption fails because of wrong key return empty string
+            try:
+                decrypted_value = fernet.decrypt(value_to_be_decrypted)
+            except InvalidToken:
+                decrypted_value = b''
+            cookies[cookey]['value'] = decrypted_value.decode()
     return cookies
 
 
 def cookie_data_to_jar(server_name, cookie_data):
+    """
+
+    """
     jar = requests.cookies.RequestsCookieJar()
     for cookie in cookie_data.values():
         if cookie['server'] == server_name:
@@ -124,5 +202,3 @@ def cookie_data_to_jar(server_name, cookie_data):
                 rest={'HttpOnly': cookie['httponly']}
             )
     return jar
-
-

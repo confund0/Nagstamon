@@ -250,6 +250,7 @@ elif QT_FLAVOR == 'PyQt6':
                              QPalette,
                              QPixmap)
     from PyQt6.QtMultimedia import (QAudioOutput,
+                                    QMediaDevices,
                                     QMediaPlayer)
     from PyQt6.QtNetwork import (QNetworkCookie,
                                  QNetworkProxy,
@@ -299,9 +300,12 @@ elif QT_FLAVOR == 'PyQt6':
 
         def __init__(self, resource_files):
             QObject.__init__(self)
+            # access to media devices
+            self.media_devices = QMediaDevices()
+            # output needed fpr player
             self.audio_output = QAudioOutput()
+            # player gets the output device assigned before playing
             self.player = QMediaPlayer(parent=self)
-            self.player.setAudioOutput(self.audio_output)
             self.resource_files = resource_files
 
         @Slot(str)
@@ -325,8 +329,26 @@ elif QT_FLAVOR == 'PyQt6':
 
         @Slot()
         def play(self):
-            # just play sound
-            self.player.play()
+            """
+            play sound on default audio output device, triggered by signal
+            """
+            try:
+                # default audio device
+                audio_device = False
+                # because devices may change dynamically, get default output device each time before playing
+                for audio_device in self.media_devices.audioOutputs():
+                    # default device found
+                    if audio_device.isDefault():
+                        break
+                if audio_device:
+                    # use audio output device
+                    self.audio_output.setDevice(audio_device)
+                    # connect player with audio output
+                    self.player.setAudioOutput(self.audio_output)
+                    # just play sound
+                    self.player.play()
+            except Exception as error:
+                print(error)
 
 
     def get_global_position(event):
